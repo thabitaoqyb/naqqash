@@ -1,0 +1,41 @@
+{
+  "hrnq@gmail.com": {
+    "name": "HR Test Employee",
+    "agent": "hr",
+    "department": "Human Resources",
+    "passwordHash": "scrypt$4938c472497fbb1fb459bac117d2d213$f99a1e0d6f36bf25f77f4006995feff47cfc597f2fd4b79e2af0e44d558678d3",
+    "role": "employee"
+  },
+  "accnq@gmail.com": {
+    "name": "ACC Test Employee",
+    "agent": "finance",
+    "department": "Accounting",
+    "passwordHash": "scrypt$5caf65f5dd3dc3a2f418cb5c8d32a787$7221a07630e49dba31e7aadca3bb99640dc759b1e10d9ec8cb360a3d79ff6c05",
+    "webhook": "https://thabit-nq.app.n8n.cloud/webhook/agent-ACC",
+    "role": "employee"
+  },
+  "gmnq@gmail.com": {
+    "name": "GM Test",
+    "agent": "master",
+    "department": "General Management",
+    "passwordHash": "scrypt$c6a44a0bff5a9b1e6f097c30d4a2bc0f$267252fcb3cbf5f6d0d85c10306afb02023ade569ff1a4d2cf45cfc382b54613",
+    "webhook": "https://thabit-nq.app.n8n.cloud/webhook/agent-GM",
+    "role": "employee"
+  },
+  "munq@gmail.com": {
+    "name": "Menu Test",
+    "agent": "cs",
+    "department": "Menu",
+    "passwordHash": "scrypt$0dd0bfed607509c570805a7475a0e9fa$c557948b0109d50d411af7eca1d99233c0e4cd9f337d7644c3a558ffe8d81382",
+    "webhook": "https://thabit-nq.app.n8n.cloud/webhook/agent-menu",
+    "role": "employee"
+  },
+  "stnq@gmail.com": {
+    "name": "Warehouse Test",
+    "agent": "cs",
+    "department": "المستودعات",
+    "passwordHash": "scrypt$714696c247125e8c74bc0b9472172d3c$b1562cd337b7241acbff6a94598abfd94c3c2e9f38e3e9786a29570160009844",
+    "webhook": "https://thabit-nq.app.n8n.cloud/webhook/agent-st",
+    "role": "employee"
+  }
+}
