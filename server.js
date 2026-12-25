@@ -58,6 +58,16 @@ const SECRET_HEADER = process.env.N8N_AUTH_HEADER || "x-portal-secret";
 
 const sessions = new Map(); // token -> { email, expiresAt }
 const fails = new Map();    // ip -> { n, t }  (simple brute-force guard)
+// Long reports: the browser gets a job id at once, then asks for the result every few seconds.
+const jobs = new Map(); // id -> { email, done, status, data, abort, timer }
+const JOB_LIMIT_MS = 10 * 60 * 1000;
+function finishJob(id, status, data) {
+  const job = jobs.get(id);
+  if (!job || job.done) return;
+  Object.assign(job, { done: true, status, data });
+  clearTimeout(job.timer);
+  setTimeout(() => jobs.delete(id), 5 * 60 * 1000).unref();
+}
 const clientIp = (req) => String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
 
 function safeEqual(a, b) {
@@ -166,12 +176,30 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { ok: true }, { "Set-Cookie": `sid=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}` });
   }
 
+  // n8n sends a finished long report here. The long random id in the URL is the key.
+  if (req.method === "POST" && url.pathname.startsWith("/api/result/")) {
+    const id = url.pathname.slice("/api/result/".length);
+    if (!jobs.has(id)) return send(res, 404, { error: "not found" });
+    const raw = await readBody(req, 1024 * 1024);
+    const reply = raw.__tooBig ? null : extractReply(JSON.stringify(raw));
+    if (!reply || reply === "{}") return send(res, 400, { error: "empty" });
+    finishJob(id, 200, { reply });
+    return send(res, 200, { ok: true });
+  }
+
+  if (url.pathname.startsWith("/api/chat/") && (req.method === "GET" || req.method === "DELETE")) {
+    const user = getUser(req);
+    if (!user) return send(res, 401, { error: "انتهت الجلسة، أعد تسجيل الدخول." });
+    const id = url.pathname.slice("/api/chat/".length), job = jobs.get(id);
+    if (!job || job.email !== user.email) return send(res, 404, { error: "انقطع الطلب، أعد إرسال السؤال." });
+    if (req.method === "DELETE") { job.abort.abort(); clearTimeout(job.timer); jobs.delete(id); return send(res, 200, { ok: true }); }
+    return job.done ? send(res, job.status, job.data) : send(res, 202, { pending: true });
+  }
+
   if (req.method === "POST" && url.pathname === "/api/chat") {
     const user = getUser(req);
     if (!user) return send(res, 401, { error: "انتهت الجلسة، أعد تسجيل الدخول." });
-    // If the browser closes the connection (Stop button), cancel the n8n request too.
-    const gone = new AbortController();
-    res.on("close", () => { if (!res.writableFinished) gone.abort(); });
+    const gone = new AbortController(); // used by the Stop button
     const body = await readBody(req, 16 * 1024 * 1024);
     if (body.__tooBig) return send(res, 413, { error: "حجم الملفات كبير جداً (الحد 8 ميغابايت)." });
     const { message = "", conversationId = "" } = body;
@@ -200,6 +228,9 @@ const server = http.createServer(async (req, res) => {
       department: user.department, role: user.role || "employee", message: (text || "Please review the attached file(s).").slice(0, 8000),
       timestamp: new Date().toISOString(),
     };
+    const jobId = crypto.randomBytes(24).toString("hex");
+    const proto = req.headers["x-forwarded-proto"] === "https" || FORCE_SECURE_COOKIE ? "https" : "http";
+    payload.callbackUrl = `${proto}://${req.headers.host}/api/result/${jobId}`;
     // No files: JSON (as before). With files: multipart/form-data -> n8n receives them as binary (file0, file1, ...).
     let reqBody;
     if (files.length) {
@@ -216,7 +247,7 @@ const server = http.createServer(async (req, res) => {
     async function callN8n() {
       for (let attempt = 1; ; attempt++) {
         const ac = new AbortController();
-        const limit = AbortSignal.timeout(240000);
+        const limit = AbortSignal.timeout(JOB_LIMIT_MS);
         limit.addEventListener("abort", () => ac.abort(limit.reason));
         gone.signal.addEventListener("abort", () => ac.abort());
         if (gone.signal.aborted) ac.abort();
@@ -229,26 +260,31 @@ const server = http.createServer(async (req, res) => {
         }
       }
     }
+    const timer = setTimeout(() => {
+      gone.abort();
+      finishJob(jobId, 502, { error: "لم يصل التقرير خلال 10 دقائق، راجع Executions في n8n." });
+    }, JOB_LIMIT_MS);
+    jobs.set(jobId, { email: user.email, done: false, abort: gone, timer });
+    send(res, 202, { jobId });
+
     try {
       const r = await callN8n();
       const body = await r.text();
       console.log(`[n8n] ${user.agent} -> ${r.status} ${body.slice(0, 300).replace(/\s+/g, " ")}`);
       if (!r.ok) {
-        const hint = r.status === 404
-          ? "رابط الاختبار لا يستقبل الآن: افتح الـ workflow في n8n واضغط Listen for test event (أو فعّل الـ workflow واستخدم رابط /webhook/)."
-          : `رد n8n برمز خطأ ${r.status}.`;
-        return send(res, 502, { error: hint });
+        const hint = r.status === 404 ? "يتعذر الوصول إلى البيانات." : "لا يتوفر إنترنت.";
+        return finishJob(jobId, 502, { error: hint });
       }
-      if (/"message"\s*:\s*"Workflow was started"/.test(body))
-        return send(res, 502, { error: "وصلت الرسالة إلى n8n لكنه رد فوراً بدون إجابة. في عقدة Webhook غيّر Respond إلى When Last Node Finishes (أو أضف عقدة Respond to Webhook في آخر الـ workflow)." });
+      // n8n answered "started" at once: wait for it to call /api/result/<jobId>.
+      if (/"message"\s*:\s*"Workflow was started"/.test(body)) return;
       const reply = extractReply(body);
-      if (!reply) return send(res, 502, { error: "وصل الطلب إلى n8n لكن الرد فارغ أو بصيغة غير معروفة. اجعل الـ workflow يرجع الحقل output أو text." });
-      return send(res, 200, { reply });
+      if (!reply) return finishJob(jobId, 502, { error: "وصل الطلب إلى n8n لكن الرد فارغ أو بصيغة غير معروفة. اجعل الـ workflow يرجع الحقل output أو text." });
+      return finishJob(jobId, 200, { reply });
     } catch (e) {
       if (gone.signal.aborted) return console.log("[n8n] request cancelled by the user");
       const code = causeCode(e) || (e.cause && e.cause.message) || e.name || e.message;
       console.error("[n8n error]", e.message, "| cause:", code, e.cause || "");
-      return send(res, 502, { error: `تعذّر الاتصال بـ n8n. السبب التقني: ${code}` });
+      return finishJob(jobId, 502, { error: "لا يتوفر إنترنت." });
     }
   }
 
