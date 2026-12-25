@@ -470,7 +470,7 @@ $("lf").onsubmit=function(ev){ev.preventDefault();var e=$("em").value.trim().toL
   var u=x.data;me={e:e,n:u.name||e,a:u.agent,l:u.label,d:u.dept};$("login").classList.add("hide");$("topbar").classList.add("hide");$("app").classList.remove("hide");
   $("av").textContent=(u.name||e)[0];$("nm").textContent=u.name||e;$("ml").textContent=e;
   try{convs=JSON.parse(S("pv_"+e)||"[]")}catch(x){convs=[]}cur=null;applyLang()})
- .catch(function(){$("er").textContent=lang==="ar"?"تعذر الاتصال بالخادم. شغّل node server.js ثم افتح الصفحة مجدداً.":"Cannot reach the server. Run node server.js and reload the page.";$("er").classList.remove("hide")})};
+ .catch(function(){$("er").textContent=lang==="ar"?"لا يتوفر إنترنت.":"Cannot reach the server. Run node server.js and reload the page.";$("er").classList.remove("hide")})};
 $("out").onclick=function(){fetch("/api/logout",{method:"POST"});me=null;cur=null;$("app").classList.add("hide");$("login").classList.remove("hide");$("topbar").classList.remove("hide");$("pw").value="";$("er").classList.add("hide")};
 function drawList(){var q=$("q").value.trim().toLowerCase(),l=$("list");l.innerHTML="";
  var items=convs.filter(function(c){return!q||c.title.toLowerCase().indexOf(q)>-1});
@@ -527,13 +527,18 @@ var waitStart=0,waitTick=0,waitCtrl=null;
 function elapsed(){var s=Math.floor((Date.now()-waitStart)/1000);return String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0")}
 function startWait(){clearInterval(waitTick);waitStart=Date.now();waitTick=setInterval(function(){var el=document.querySelector(".ty time");if(el)el.textContent=elapsed()},1000)}
 function stopWait(){clearInterval(waitTick);document.querySelectorAll(".ty").forEach(function(el){el.remove()})}
-$("stop").onclick=function(e){if(!busy||e.detail>1)return;waitCtrl.abort();stopWait();busy=false;save();drawMsgs();refreshSend();flash(lang==="ar"?"تم إيقاف الطلب":"Request stopped");$("ta").focus()};
+$("stop").onclick=function(e){if(!busy||e.detail>1)return;waitCtrl.abort();if(waitCtrl.job)fetch("/api/chat/"+waitCtrl.job,{method:"DELETE"}).catch(function(){});stopWait();busy=false;save();drawMsgs();refreshSend();flash(lang==="ar"?"تم إيقاف الطلب":"Request stopped");$("ta").focus()};
+function waitJob(id,ctrl,fails){
+ return new Promise(function(res){setTimeout(res,3000)}).then(function(){
+  return fetch("/api/chat/"+id,{signal:ctrl.signal}).then(function(r){
+   return r.json().then(function(j){return r.status===202?waitJob(id,ctrl,0):{ok:r.ok,j:j}})
+  }).catch(function(e){if(ctrl.signal.aborted||fails>=20)throw e;return waitJob(id,ctrl,fails+1)})})}
 function reply(c){var ctrl=waitCtrl=new AbortController();startWait();busy=true;refreshSend();drawMsgs();var um=c.m.filter(function(m){return m.r==="u"}).pop(),fl=FILES[um.t]||[];
  Promise.all(fl.map(function(f){return new Promise(function(res){b64(f,function(d){res({name:f.name,type:f.type||"application/octet-stream",size:f.size,data:d})})})}))
  .then(function(at){return fetch("/api/chat",{method:"POST",signal:ctrl.signal,headers:{"Content-Type":"application/json"},body:JSON.stringify({message:um.c,conversationId:c.id,attachments:at})})})
- .then(function(r){return r.json().then(function(j){return{ok:r.ok,j:j}})})
+ .then(function(r){return r.json().then(function(j){if(r.status===202){ctrl.job=j.jobId;return waitJob(j.jobId,ctrl,0)}return{ok:r.ok,j:j}})})
  .then(function(x){if(ctrl.signal.aborted)return;c.m.push({r:"a",t:Date.now(),c:x.ok?x.j.reply:"⚠️ "+(x.j.error||"Error")})})
- .catch(function(){if(ctrl.signal.aborted)return;c.m.push({r:"a",t:Date.now(),c:"⚠️ تعذّر الاتصال بالخادم. تأكد أن node server.js يعمل."})})
+ .catch(function(){if(ctrl.signal.aborted)return;c.m.push({r:"a",t:Date.now(),c:"⚠️ لا يتوفر إنترنت."})})
  .then(function(){if(ctrl.signal.aborted)return;stopWait();c.u=Date.now();busy=false;save();drawMsgs();refreshSend()})}
 function send(){var v=$("ta").value.trim();if((!v&&!PEND.length)||busy)return;var c=active();
  if(!c){c={id:"c"+Date.now(),title:(v||PEND[0].name).replace(/\s+/g," ").slice(0,50),m:[],u:Date.now()};convs.unshift(c);cur=c.id}
